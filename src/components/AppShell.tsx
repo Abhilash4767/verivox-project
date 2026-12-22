@@ -9,6 +9,7 @@ import {
   LogOut,
   Menu,
   Settings,
+  Shield,
   ShieldCheck,
   X,
 } from "lucide-react";
@@ -16,14 +17,19 @@ import { useEffect, useState, type ReactNode } from "react";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
+import { useIsAdmin } from "@/lib/data";
 
-const NAV = [
+const USER_NAV = [
   { to: "/dashboard", label: "Detection Console", icon: LayoutDashboard },
   { to: "/analytics", label: "Analytics", icon: BarChart3 },
   { to: "/reports", label: "Reports", icon: FileText },
   { to: "/history", label: "Analysis History", icon: History },
-  { to: "/training", label: "Model Training", icon: Brain },
   { to: "/settings", label: "Settings", icon: Settings },
+] as const;
+
+const ADMIN_NAV = [
+  { to: "/training", label: "Model Training", icon: Brain },
+  { to: "/admin", label: "Admin Console", icon: Shield },
 ] as const;
 
 export function AppShell({
@@ -37,13 +43,19 @@ export function AppShell({
 }) {
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const { email, loading } = useAuth();
+  const { user, email, loading } = useAuth();
+  const { data: isAdmin = false } = useIsAdmin(user?.id);
   const [open, setOpen] = useState(false);
-  const user = email;
+  const displayUser =
+    (user?.user_metadata?.["full_name"] as string | undefined) ||
+    email ||
+    user?.phone ||
+    "—";
+  const navItems = isAdmin ? [...USER_NAV, ...ADMIN_NAV] : USER_NAV;
 
   useEffect(() => {
-    if (!loading && !email) navigate({ to: "/", replace: true });
-  }, [loading, email, navigate]);
+    if (!loading && !user) navigate({ to: "/", replace: true });
+  }, [loading, user, navigate]);
 
   useEffect(() => setOpen(false), [pathname]);
 
@@ -63,7 +75,7 @@ export function AppShell({
       </div>
 
       <nav className="mt-8 space-y-1">
-        {NAV.map((item) => {
+        {navItems.map((item) => {
           const active = pathname === item.to;
           return (
             <Link
@@ -83,11 +95,18 @@ export function AppShell({
       </nav>
 
       <div className="mt-auto space-y-3 rounded-md border border-border bg-surface-2 p-3">
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <ShieldCheck className="h-4 w-4 shrink-0 text-success" />
-          Pipeline healthy · v2.4
+        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+          <span className="flex items-center gap-2">
+            <ShieldCheck className="h-4 w-4 shrink-0 text-success" />
+            Pipeline healthy · v2.4
+          </span>
+          {isAdmin && (
+            <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-primary">
+              Admin
+            </span>
+          )}
         </div>
-        <p className="truncate font-mono text-xs text-foreground">{user ?? "—"}</p>
+        <p className="truncate font-mono text-xs text-foreground">{displayUser}</p>
         <button
           onClick={logout}
           className="flex w-full items-center justify-center gap-2 rounded-md border border-border px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"

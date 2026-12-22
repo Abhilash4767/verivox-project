@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import type { Analysis } from "@/lib/analysis";
@@ -120,6 +121,50 @@ export function useSaveModelSettings() {
 
 /* ---------------- training ---------------- */
 
+export function useTrainingSampleCounts() {
+  const qc = useQueryClient();
+
+  useEffect(() => {
+    const channel = supabase
+      .channel("training_samples_counts_realtime")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "training_samples" },
+        () => {
+          void qc.invalidateQueries({ queryKey: ["training_samples_counts"] });
+          void qc.invalidateQueries({ queryKey: ["training_samples"] });
+        },
+      )
+      .subscribe();
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [qc]);
+
+  return useQuery({
+    queryKey: ["training_samples_counts"],
+    queryFn: async (): Promise<{ real: number; fake: number; total: number }> => {
+      const [realRes, fakeRes] = await Promise.all([
+        supabase
+          .from("training_samples")
+          .select("id", { count: "exact", head: true })
+          .eq("label", "real"),
+        supabase
+          .from("training_samples")
+          .select("id", { count: "exact", head: true })
+          .eq("label", "fake"),
+      ]);
+      if (realRes.error) throw realRes.error;
+      if (fakeRes.error) throw fakeRes.error;
+      const real = realRes.count ?? 0;
+      const fake = fakeRes.count ?? 0;
+      return { real, fake, total: real + fake };
+    },
+    refetchInterval: 10_000,
+    refetchOnWindowFocus: true,
+  });
+}
+
 export function useTrainingSamples() {
   return useQuery({
     queryKey: ["training_samples"],
@@ -128,7 +173,7 @@ export function useTrainingSamples() {
         .from("training_samples")
         .select("*")
         .order("created_at", { ascending: false })
-        .limit(20000);
+        .limit(500);
       if (error) throw error;
       return (data ?? []) as unknown as TrainingSample[];
     },
@@ -176,7 +221,10 @@ export function useAddTrainingSample() {
       });
       if (error) throw error;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["training_samples"] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["training_samples"] });
+      qc.invalidateQueries({ queryKey: ["training_samples_counts"] });
+    },
   });
 }
 
@@ -188,6 +236,93 @@ export function useDeleteTrainingSample() {
       const { error } = await supabase.from("training_samples").delete().eq("id", sample.id);
       if (error) throw error;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["training_samples"] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["training_samples"] });
+      qc.invalidateQueries({ queryKey: ["training_samples_counts"] });
+    },
+  });
+}
+
+/* ---------------- admin / RBAC ---------------- */
+
+export interface AdminProfile {
+  id: string;
+  email: string | null;
+  full_name: string | null;
+  organization: string | null;
+  role: string | null;
+  auth_provider: string | null;
+  is_admin: boolean;
+  last_sign_in_at: string | null;
+  created_at: string;
+}
+
+export function useIsAdmin(userId?: string | null) {
+  return useQuery({
+    queryKey: ["is_admin", userId ?? "anon"],
+    queryFn: async (): Promise<boolean> => {
+      const uid = userId || (await supabase.auth.getUser()).data.user?.id;
+      if (!uid) return false;
+      const { data, error } = await supabase
+        .from("profiles")
+        .select("is_admin")
+        .eq("id", uid)
+        .maybeSingle();
+      if (error || !data) return false;
+      return Boolean((data as { is_admin?: boolean }).is_admin);
+    },
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+  });
+}
+
+export function useAdminUsers(enabled: boolean) {
+  return useQuery({
+    queryKey: ["admin_users"],
+    enabled,
+    queryFn: async (): Promise<AdminProfile[]> => {
+      const { data, error } = await supabase
+        .from("profiles")
+        .select("*")
+        .order("created_at", { ascending: false });
+      if (error) throw error;
+      return (data ?? []) as unknown as AdminProfile[];
+    },
+  });
+}
+
+export function useAdminAllAnalyses(enabled: boolean) {
+  return useQuery({
+    queryKey: ["admin_analyses"],
+    enabled,
+    queryFn: async (): Promise<(Analysis & { userId?: string })[]> => {
+      const { data, error } = await supabase
+        .from("analyses")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(200);
+      if (error) throw error;
+      return (data ?? []).map((r) => {
+        const rec = r as Record<string, unknown>;
+        return {
+          ...rowToAnalysis(rec),
+          userId: rec["user_id"] as string,
+        };
+      });
+    },
+  });
+}
+
+export function useToggleUserAdmin() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ userId, isAdmin }: { userId: string; isAdmin: boolean }) => {
+      const { error } = await supabase
+        .from("profiles")
+        .update({ is_admin: isAdmin })
+        .eq("id", userId);
+      if (error) throw error;
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["admin_users"] }),
   });
 }

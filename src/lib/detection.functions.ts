@@ -4,7 +4,7 @@ import { analyzeFile, type Analysis } from "@/lib/analysis";
 
 export const runAnalysis = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator(
+  .validator(
     (input: {
       fileName: string;
       sizeBytes: number;
@@ -31,13 +31,18 @@ export const runAnalysis = createServerFn({ method: "POST" })
 
     const thresholdFake = Number(settings?.threshold_fake ?? 0.50);
     const thresholdReview = Number(settings?.threshold_review ?? 0.35);
+    const envInferenceUrl = process.env["PYTORCH_INFERENCE_URL"] || "";
+    const savedInferenceUrl = settings?.inference_url || "";
+    const isSavedLocal = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(
+      savedInferenceUrl,
+    );
     const inferenceUrl =
-      settings?.inference_url ||
-      process.env["PYTORCH_INFERENCE_URL"] ||
+      (savedInferenceUrl && !(isSavedLocal && envInferenceUrl) ? savedInferenceUrl : "") ||
+      envInferenceUrl ||
       "http://127.0.0.1:8000/predict";
 
     let analysis: Analysis;
-    let warning: string | null = null;
+    const warning: string | null = null;
 
     if (inferenceUrl && (data.audioBase64 || data.audioPath)) {
       try {
@@ -106,12 +111,21 @@ export const runAnalysis = createServerFn({ method: "POST" })
 
 export const startTrainingRun = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((input: { name: string; epochs: number }) => ({
+  .validator((input: { name: string; epochs: number }) => ({
     name: String(input?.name ?? "training-run").slice(0, 120),
     epochs: Math.min(500, Math.max(1, Number(input?.epochs) || 10)),
   }))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
+
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("is_admin")
+      .eq("id", userId)
+      .maybeSingle();
+    if (!(profile as { is_admin?: boolean } | null)?.is_admin) {
+      throw new Error("Admin access required to launch model training.");
+    }
 
     const { data: settings } = await supabase
       .from("model_settings")
@@ -170,9 +184,19 @@ export const startTrainingRun = createServerFn({ method: "POST" })
 
 export const syncTrainingRun = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((input: { id: string }) => ({ id: String(input?.id ?? "") }))
+  .validator((input: { id: string }) => ({ id: String(input?.id ?? "") }))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
+
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("is_admin")
+      .eq("id", userId)
+      .maybeSingle();
+    if (!(profile as { is_admin?: boolean } | null)?.is_admin) {
+      throw new Error("Admin access required to sync training runs.");
+    }
+
     const { data: run } = await supabase
       .from("training_runs")
       .select("*")

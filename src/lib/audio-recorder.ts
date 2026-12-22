@@ -1,30 +1,9 @@
-// Web Audio API recording and standard PCM WAV encoder
-// Captures live microphone input, downsamples/formats to 16-bit PCM mono WAV,
-// perfectly compatible with librosa, soundfile, and browser audio elements.
+// Web Audio API recording and standard PCM WAV encoder.
+// Resamples captured mono audio to 16-bit PCM WAV (default 16 kHz)
+// using OfflineAudioContext for anti-aliased resampling.
 
-export function audioBufferToWav(buffer: AudioBuffer, targetSampleRate = 16000): Blob {
+export function encodeFloat32ToWav(samples: Float32Array, sampleRate = 16000): Blob {
   const numChannels = 1; // mono for speech ML models
-  const sourceSampleRate = buffer.sampleRate;
-  const channelData = buffer.getChannelData(0);
-
-  // Resample if necessary to targetSampleRate (default 16kHz for speech models)
-  let samples: Float32Array;
-  if (sourceSampleRate !== targetSampleRate) {
-    const ratio = sourceSampleRate / targetSampleRate;
-    const newLength = Math.round(channelData.length / ratio);
-    samples = new Float32Array(newLength);
-    for (let i = 0; i < newLength; i++) {
-      const srcIdx = i * ratio;
-      const base = Math.floor(srcIdx);
-      const next = Math.min(base + 1, channelData.length - 1);
-      const frac = srcIdx - base;
-      samples[i] = (channelData[base] ?? 0) * (1 - frac) + (channelData[next] ?? 0) * frac;
-    }
-  } else {
-    samples = channelData;
-  }
-
-  const sampleRate = targetSampleRate;
   const bytesPerSample = 2; // 16-bit PCM
   const blockAlign = numChannels * bytesPerSample;
   const byteRate = sampleRate * blockAlign;
@@ -63,6 +42,45 @@ export function audioBufferToWav(buffer: AudioBuffer, targetSampleRate = 16000):
   }
 
   return new Blob([view], { type: "audio/wav" });
+}
+
+export async function resampleToMonoWav(
+  chunks: Float32Array[],
+  sourceSampleRate: number,
+  targetSampleRate = 16000,
+): Promise<Blob> {
+  const totalLength = chunks.reduce((acc, c) => acc + c.length, 0);
+  if (totalLength === 0) {
+    return encodeFloat32ToWav(new Float32Array(0), targetSampleRate);
+  }
+
+  const merged = new Float32Array(totalLength);
+  let writeOffset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, writeOffset);
+    writeOffset += chunk.length;
+  }
+
+  if (sourceSampleRate === targetSampleRate) {
+    return encodeFloat32ToWav(merged, targetSampleRate);
+  }
+
+  // Anti-aliased resampling via OfflineAudioContext instead of naive linear interpolation.
+  const targetLength = Math.max(1, Math.round((totalLength * targetSampleRate) / sourceSampleRate));
+  const offlineCtx = new OfflineAudioContext(1, targetLength, targetSampleRate);
+  const srcBuffer = offlineCtx.createBuffer(1, totalLength, sourceSampleRate);
+  srcBuffer.copyToChannel(merged, 0);
+  const srcNode = offlineCtx.createBufferSource();
+  srcNode.buffer = srcBuffer;
+  srcNode.connect(offlineCtx.destination);
+  srcNode.start(0);
+  const rendered = await offlineCtx.startRendering();
+  return encodeFloat32ToWav(rendered.getChannelData(0), targetSampleRate);
+}
+
+export async function audioBufferToWav(buffer: AudioBuffer, targetSampleRate = 16000): Promise<Blob> {
+  const channelData = buffer.getChannelData(0);
+  return resampleToMonoWav([channelData], buffer.sampleRate, targetSampleRate);
 }
 
 function writeString(view: DataView, offset: number, string: string) {

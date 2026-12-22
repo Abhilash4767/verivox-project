@@ -7,6 +7,9 @@ human-readable attribution list in the dashboard.
 from __future__ import annotations
 
 import io
+import os
+import subprocess
+import tempfile
 from dataclasses import dataclass
 
 import librosa
@@ -83,7 +86,43 @@ def load_audio(source: str | bytes) -> tuple[np.ndarray, int]:
         y = data
     except Exception:
         if isinstance(source, bytes):
-            y, _ = librosa.load(io.BytesIO(source), sr=sr, mono=True)
+            tmp_in = None
+            tmp_wav = None
+            try:
+                with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
+                    f.write(source)
+                    tmp_in = f.name
+                tmp_wav = tmp_in + ".wav"
+                try:
+                    subprocess.run(
+                        [
+                            "ffmpeg",
+                            "-y",
+                            "-i",
+                            tmp_in,
+                            "-vn",
+                            "-ac",
+                            "1",
+                            "-ar",
+                            str(sr),
+                            "-f",
+                            "wav",
+                            tmp_wav,
+                        ],
+                        check=True,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    y, _ = sf.read(tmp_wav, dtype="float32")
+                except Exception:
+                    y, _ = librosa.load(tmp_in, sr=sr, mono=True)
+            finally:
+                for p in (tmp_in, tmp_wav):
+                    if p and os.path.exists(p):
+                        try:
+                            os.remove(p)
+                        except OSError:
+                            pass
         else:
             y, _ = librosa.load(source, sr=sr, mono=True)
 

@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import {
@@ -25,11 +25,14 @@ import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/AppShell";
 import { StatCard } from "@/components/StatCard";
+import { useAuth } from "@/hooks/useAuth";
 import {
   useAddTrainingSample,
   useDeleteTrainingSample,
+  useIsAdmin,
   useModelSettings,
   useTrainingRuns,
+  useTrainingSampleCounts,
   useTrainingSamples,
 } from "@/lib/data";
 import { startTrainingRun, syncTrainingRun } from "@/lib/detection.functions";
@@ -86,7 +89,10 @@ async function fetchFromBackend(path: string, options: RequestInit = {}) {
 
 function TrainingPage() {
   const qc = useQueryClient();
+  const { user } = useAuth();
+  const { data: isAdmin = false, isLoading: adminLoading } = useIsAdmin(user?.id);
   const { data: samples = [] } = useTrainingSamples();
+  const { data: sampleCounts } = useTrainingSampleCounts();
   const { data: runs = [] } = useTrainingRuns();
   const { data: settings } = useModelSettings();
   const addSample = useAddTrainingSample();
@@ -106,7 +112,7 @@ function TrainingPage() {
           const h = (await healthRes.json()) as {
             dataset?: { real: number; fake: number };
           };
-          healthCounts = h.dataset ?? { real: 3000, fake: 3000 };
+          healthCounts = h.dataset ?? { real: 0, fake: 0 };
         } else {
           return null;
         }
@@ -140,7 +146,7 @@ function TrainingPage() {
         balance: 1.0,
       };
     },
-    refetchInterval: 5000,
+    refetchInterval: 3000,
     placeholderData: (previousData) => previousData,
   });
 
@@ -208,26 +214,18 @@ function TrainingPage() {
   const [isLocalProcessing, setIsLocalProcessing] = useState(false);
   const localInputRef = useRef<HTMLInputElement>(null);
 
+  const cloudReal = sampleCounts?.real ?? samples.filter((s) => s.label === "real").length;
+  const cloudFake = sampleCounts?.fake ?? samples.filter((s) => s.label === "fake").length;
+  const cloudTotal = sampleCounts?.total ?? cloudReal + cloudFake;
+
   const totalCount =
-    engineMode === "local"
-      ? (backendStats ? backendStats.total : 12000)
-      : samples.length > 0
-        ? samples.length
-        : (backendStats ? backendStats.total : 12000);
+    engineMode === "local" ? (backendStats?.total ?? 0) : cloudTotal;
 
   const realCount =
-    engineMode === "local"
-      ? (backendStats ? backendStats.real : 6000)
-      : samples.length > 0
-        ? samples.filter((s) => s.label === "real").length
-        : (backendStats ? backendStats.real : 6000);
+    engineMode === "local" ? (backendStats?.real ?? 0) : cloudReal;
 
   const fakeCount =
-    engineMode === "local"
-      ? (backendStats ? backendStats.fake : 6000)
-      : samples.length > 0
-        ? samples.filter((s) => s.label === "fake").length
-        : (backendStats ? backendStats.fake : 6000);
+    engineMode === "local" ? (backendStats?.fake ?? 0) : cloudFake;
 
   const displayedRuns = useMemo(() => {
     if (engineMode === "cloud") {
@@ -503,6 +501,40 @@ function TrainingPage() {
     }
   }
 
+  if (adminLoading) {
+    return (
+      <AppShell title="Model Training" subtitle="Checking access permissions…">
+        <div className="panel flex h-40 items-center justify-center text-xs text-muted-foreground">
+          <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Verifying admin access…
+        </div>
+      </AppShell>
+    );
+  }
+
+  if (!isAdmin) {
+    return (
+      <AppShell
+        title="Model Training"
+        subtitle="Restricted area — administrator access required."
+      >
+        <section className="panel mx-auto max-w-md space-y-4 p-8 text-center">
+          <AlertCircle className="mx-auto h-8 w-8 text-destructive" />
+          <h2 className="text-base font-semibold">Admin access required</h2>
+          <p className="text-xs text-muted-foreground">
+            Only administrators can upload real/fake training audio and train models in the
+            database.
+          </p>
+          <Link
+            to="/dashboard"
+            className="inline-flex h-9 items-center justify-center rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground hover:opacity-90"
+          >
+            Back to Detection Console
+          </Link>
+        </section>
+      </AppShell>
+    );
+  }
+
   return (
     <AppShell
       title="Model Training"
@@ -576,7 +608,12 @@ function TrainingPage() {
             <span className="flex items-center gap-1.5">
               <span className="inline-block h-2 w-2 rounded-full bg-primary"></span>
               <span className="font-mono font-medium text-foreground">backend/data/dataset</span>
-              <span>· 12,000 FoR Samples Active</span>
+              <span>
+                ·{" "}
+                {backendStats
+                  ? `${backendStats.total.toLocaleString()} Clips Live`
+                  : "Local engine offline"}
+              </span>
             </span>
           ) : (
             <span className="flex items-center gap-1.5">
@@ -732,7 +769,7 @@ function TrainingPage() {
                 <input
                   ref={localInputRef}
                   type="file"
-                  accept="audio/*,.wav,.mp3,.flac,.m4a"
+                  accept="audio/*,video/mp4,.wav,.mp3,.flac,.m4a,.mp4"
                   multiple
                   className="hidden"
                   onChange={(e) => {

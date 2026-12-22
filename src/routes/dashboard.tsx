@@ -8,13 +8,15 @@ import {
   Languages,
   Loader2,
   Mic,
+  Pause,
   Play,
+  RotateCcw,
   ShieldAlert,
   Trash2,
   TriangleAlert,
   Upload,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import {
@@ -71,23 +73,120 @@ function verdictStyle(v: Analysis["verdict"]) {
   return { label: "Authentic human voice", color: "text-success", Icon: CheckCircle2 };
 }
 
+function formatTime(sec: number) {
+  if (!Number.isFinite(sec) || sec < 0) return "0:00";
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+async function decodeWaveformPeaks(file: File, bars = 220): Promise<number[] | null> {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
+    const ctx = new AudioCtx();
+    try {
+      const buffer = await file.arrayBuffer();
+      const decoded = await ctx.decodeAudioData(buffer.slice(0));
+      const ch = decoded.getChannelData(0);
+      const block = Math.max(1, Math.floor(ch.length / bars));
+      const peaks: number[] = [];
+      let maxPeak = 0;
+      for (let i = 0; i < bars; i++) {
+        const start = i * block;
+        const end = Math.min(ch.length, start + block);
+        let peak = 0;
+        for (let j = start; j < end; j++) {
+          const abs = Math.abs(ch[j] ?? 0);
+          if (abs > peak) peak = abs;
+        }
+        peaks.push(peak);
+        if (peak > maxPeak) maxPeak = peak;
+      }
+      const norm = maxPeak || 1;
+      return peaks.map((p) => Math.max(0.04, p / norm));
+    } finally {
+      void ctx.close().catch(() => {});
+    }
+  } catch {
+    return null;
+  }
+}
+
 function Dashboard() {
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [stage, setStage] = useState(-1);
   const [playing, setPlaying] = useState(false);
+  const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  const [realWaveform, setRealWaveform] = useState<number[] | null>(null);
+  const [isAudioPlaying, setIsAudioPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [audioDuration, setAudioDuration] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [ingestMode, setIngestMode] = useState<"upload" | "record">("upload");
   const [reportLang, setReportLang] = useState<SupportedLanguage>("en");
   const inputRef = useRef<HTMLInputElement>(null);
+  const audioRef = useRef<HTMLAudioElement>(null);
   const qc = useQueryClient();
   const analyze = useServerFn(runAnalysis);
   const { data: history = [] } = useAnalyses();
   const clearAll = useDeleteAllAnalyses();
 
+  useEffect(() => {
+    return () => {
+      if (audioUrl) URL.revokeObjectURL(audioUrl);
+    };
+  }, [audioUrl]);
+
+  function toggleAudio() {
+    const el = audioRef.current;
+    if (!el) return;
+    if (el.paused) {
+      if (el.duration && el.currentTime >= el.duration - 0.05) {
+        el.currentTime = 0;
+      }
+      void el.play().catch(() => {});
+    } else {
+      el.pause();
+    }
+  }
+
+  function replayAudio() {
+    const el = audioRef.current;
+    if (el) {
+      el.currentTime = 0;
+      setCurrentTime(0);
+      void el.play().catch(() => {});
+    } else {
+      setPlaying(false);
+      setTimeout(() => setPlaying(true), 30);
+    }
+  }
+
+  function seekAudio(ratio: number) {
+    const el = audioRef.current;
+    if (!el || !Number.isFinite(el.duration) || el.duration <= 0) return;
+    el.currentTime = ratio * el.duration;
+    setCurrentTime(el.currentTime);
+  }
+
   async function run(file: File) {
     setAnalysis(null);
     setError(null);
     setStage(0);
+    setCurrentTime(0);
+    setAudioDuration(0);
+    setIsAudioPlaying(false);
+    setRealWaveform(null);
+
+    const nextUrl = URL.createObjectURL(file);
+    setAudioUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return nextUrl;
+    });
+    void decodeWaveformPeaks(file).then((peaks) => {
+      if (peaks) setRealWaveform(peaks);
+    });
 
     const ticker = setInterval(
       () => setStage((s) => (s >= 0 && s < STAGES.length - 1 ? s + 1 : s)),
@@ -112,7 +211,8 @@ function Dashboard() {
 
       let resAnalysis: Analysis | null = null;
 
-      // 1. Try server function (stores in cloud database when authenticated and external service is healthy)
+      // 1. Try server function (stores in cloud database and calls configured inference service)
+      let cloudErrMessage: string | null = null;
       try {
         const res = await analyze({
           data: { fileName: file.name, sizeBytes: file.size, audioPath, audioBase64 },
@@ -121,11 +221,11 @@ function Dashboard() {
           resAnalysis = res.analysis as Analysis;
         }
       } catch (cloudErr) {
-        // Server function failed, will fall back to direct PyTorch backend
+        cloudErrMessage = cloudErr instanceof Error ? cloudErr.message : "Inference request failed.";
       }
 
-      // 2. Direct local PyTorch backend (always real neural inference, never simulation)
-      if (!resAnalysis) {
+      // 2. Direct local PyTorch backend fallback (development only)
+      if (!resAnalysis && import.meta.env.DEV) {
         try {
           const formData = new FormData();
           formData.append("file", file);
@@ -155,7 +255,7 @@ function Dashboard() {
             );
           }
         } catch {
-          // Direct backend unreachable
+          // Direct local backend unreachable
         }
       }
 
@@ -167,8 +267,13 @@ function Dashboard() {
           `Analysis complete: ${resAnalysis.verdict.toUpperCase()} (${resAnalysis.confidence}%)`
         );
       } else {
-        setError("Inference service unreachable. Please ensure the PyTorch backend is running on port 8000.");
-        toast.error("Inference failed: Could not connect to the PyTorch neural network.");
+        const displayErr =
+          cloudErrMessage ??
+          (import.meta.env.DEV
+            ? "Inference service unreachable. Please ensure the PyTorch backend is running on port 8000."
+            : "Inference service unreachable. Check your Inference URL and MODEL_API_KEY in Settings.");
+        setError(displayErr);
+        toast.error(displayErr);
       }
       qc.invalidateQueries({ queryKey: ["analyses"] });
       setPlaying(true);
@@ -222,7 +327,7 @@ function Dashboard() {
 
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_360px]">
         <div className="space-y-5">
-          {/* Ingestion: File Upload vs Live Recording */}
+          {/* Audio Ingestion: File Upload vs Live Recording */}
           <section className="panel p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -271,13 +376,13 @@ function Dashboard() {
                 <Upload className="h-6 w-6 text-primary" />
                 <p className="mt-3 text-sm font-medium">Drop an audio file or click to browse</p>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  WAV · MP3 · FLAC · max 25 MB · Stored in tenant storage and scored server-side.
+                  WAV · MP3 · FLAC · MP4 · M4A · max 25 MB · Stored in tenant storage and scored server-side.
                 </p>
 
                 <input
                   ref={inputRef}
                   type="file"
-                  accept="audio/*"
+                  accept="audio/*,video/mp4,.mp4,.m4a"
                   className="hidden"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
@@ -289,6 +394,13 @@ function Dashboard() {
             ) : (
               <div className="mt-4">
                 <LiveRecorder onAnalyze={run} disabled={running} />
+              </div>
+            )}
+
+            {error && (
+              <div className="mt-4 flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" />
+                <span className="break-words">{error}</span>
               </div>
             )}
 
@@ -314,28 +426,79 @@ function Dashboard() {
 
           {/* Waveform */}
           <section className="panel p-5">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <p className="label-xs">Step 2</p>
                 <h2 className="text-sm font-semibold">Waveform & segment scoring</h2>
               </div>
               {analysis && (
-                <button
-                  onClick={() => {
-                    setPlaying(false);
-                    setTimeout(() => setPlaying(true), 30);
-                  }}
-                  className="flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground"
-                >
-                  <Play className="h-3.5 w-3.5" /> Replay scan
-                </button>
+                <div className="flex items-center gap-2">
+                  {audioUrl && (
+                    <>
+                      <span className="font-mono text-[11px] text-muted-foreground">
+                        {formatTime(currentTime)} / {formatTime(audioDuration || analysis.durationSec)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={toggleAudio}
+                        className="flex items-center gap-1.5 rounded-md border border-border bg-primary/10 px-3 py-1.5 text-xs font-medium text-primary hover:bg-primary/20"
+                      >
+                        {isAudioPlaying ? (
+                          <>
+                            <Pause className="h-3.5 w-3.5" /> Pause
+                          </>
+                        ) : (
+                          <>
+                            <Play className="h-3.5 w-3.5" /> Play
+                          </>
+                        )}
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={replayAudio}
+                    className="flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" /> {audioUrl ? "Replay" : "Replay scan"}
+                  </button>
+                </div>
               )}
             </div>
 
             <div className="mt-4">
               {analysis ? (
                 <>
-                  <Waveform data={analysis.waveform} verdict={analysis.verdict} playing={playing} />
+                  <Waveform
+                    data={realWaveform ?? analysis.waveform}
+                    verdict={analysis.verdict}
+                    playing={playing}
+                    progress={
+                      audioUrl && audioDuration > 0
+                        ? currentTime / audioDuration
+                        : audioUrl
+                          ? 1
+                          : undefined
+                    }
+                    onSeek={audioUrl ? seekAudio : undefined}
+                  />
+                  {audioUrl && (
+                    <audio
+                      ref={audioRef}
+                      src={audioUrl}
+                      controls
+                      preload="metadata"
+                      onLoadedMetadata={(e) => setAudioDuration(e.currentTarget.duration || 0)}
+                      onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime || 0)}
+                      onPlay={() => setIsAudioPlaying(true)}
+                      onPause={() => setIsAudioPlaying(false)}
+                      onEnded={() => {
+                        setIsAudioPlaying(false);
+                        setCurrentTime(audioDuration || 0);
+                      }}
+                      className="mt-3 h-9 w-full rounded-md"
+                    />
+                  )}
                   <div className="mt-4 h-44">
                     <ResponsiveContainer width="100%" height="100%">
                       <LineChart data={analysis.timeline}>

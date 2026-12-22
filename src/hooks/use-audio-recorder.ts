@@ -1,5 +1,5 @@
 import { useState, useRef, useCallback, useEffect } from "react";
-import { audioBufferToWav } from "@/lib/audio-recorder";
+import { resampleToMonoWav } from "@/lib/audio-recorder";
 
 export interface AudioRecorderState {
   isRecording: boolean;
@@ -21,12 +21,15 @@ export function useAudioRecorder() {
   });
 
   const mediaStreamRef = useRef<MediaStream | null>(null);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
+  const sourceNodeRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const processorNodeRef = useRef<ScriptProcessorNode | null>(null);
+  const silentGainRef = useRef<GainNode | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const animFrameRef = useRef<number | null>(null);
   const timerRef = useRef<number | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
+  const pcmChunksRef = useRef<Float32Array[]>([]);
+  const isRecordingRef = useRef(false);
 
   // Real-time audio analyzer loop for volume & waveform
   const updateVolume = useCallback(() => {
@@ -35,7 +38,6 @@ export function useAudioRecorder() {
     const dataArray = new Uint8Array(analyser.frequencyBinCount);
     analyser.getByteFrequencyData(dataArray);
 
-    // Compute average volume level
     let sum = 0;
     for (let i = 0; i < dataArray.length; i++) {
       sum += dataArray[i] ?? 0;
@@ -49,7 +51,6 @@ export function useAudioRecorder() {
 
   const startRecording = useCallback(async () => {
     try {
-      // Clear previous recording state
       if (state.audioUrl) {
         URL.revokeObjectURL(state.audioUrl);
       }
@@ -62,51 +63,54 @@ export function useAudioRecorder() {
         error: null,
       });
 
-      // Request microphone stream
+      // Request raw microphone stream (disable browser DSP that washes out synthetic artifacts)
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
         },
       });
       mediaStreamRef.current = stream;
 
-      // Set up Web Audio API AudioContext & AnalyserNode
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const audioCtx = new AudioCtx();
       audioContextRef.current = audioCtx;
+      if (audioCtx.state === "suspended") {
+        await audioCtx.resume();
+      }
 
       const source = audioCtx.createMediaStreamSource(stream);
       const analyser = audioCtx.createAnalyser();
       analyser.fftSize = 256;
       analyser.smoothingTimeConstant = 0.8;
       source.connect(analyser);
-      analyserRef.current = analyser;
 
-      // Set up MediaRecorder
-      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-        ? "audio/webm;codecs=opus"
-        : MediaRecorder.isTypeSupported("audio/ogg;codecs=opus")
-          ? "audio/ogg;codecs=opus"
-          : "audio/webm";
+      // Capture uncompressed mono PCM directly (avoiding lossy Opus transcoding)
+      const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+      const silentGain = audioCtx.createGain();
+      silentGain.gain.value = 0;
 
-      const recorder = new MediaRecorder(stream, { mimeType });
-      chunksRef.current = [];
-
-      recorder.ondataavailable = (e) => {
-        if (e.data && e.data.size > 0) {
-          chunksRef.current.push(e.data);
-        }
+      pcmChunksRef.current = [];
+      isRecordingRef.current = true;
+      processor.onaudioprocess = (event) => {
+        if (!isRecordingRef.current) return;
+        const input = event.inputBuffer.getChannelData(0);
+        pcmChunksRef.current.push(new Float32Array(input));
       };
 
-      recorder.start(100);
-      mediaRecorderRef.current = recorder;
+      source.connect(processor);
+      processor.connect(silentGain);
+      silentGain.connect(audioCtx.destination);
 
-      // Start duration counter
+      sourceNodeRef.current = source;
+      processorNodeRef.current = processor;
+      silentGainRef.current = silentGain;
+      analyserRef.current = analyser;
+
       const startTime = Date.now();
       timerRef.current = window.setInterval(() => {
         const elapsedSec = Math.floor((Date.now() - startTime) / 1000);
@@ -116,6 +120,7 @@ export function useAudioRecorder() {
       setState((prev) => ({ ...prev, isRecording: true, error: null }));
       animFrameRef.current = requestAnimationFrame(updateVolume);
     } catch (err) {
+      isRecordingRef.current = false;
       const msg =
         err instanceof DOMException && err.name === "NotAllowedError"
           ? "Microphone access was denied. Please allow microphone permissions in your browser."
@@ -127,84 +132,94 @@ export function useAudioRecorder() {
   }, [state.audioUrl, updateVolume]);
 
   const stopRecording = useCallback(async (): Promise<File | null> => {
-    if (!mediaRecorderRef.current || mediaRecorderRef.current.state === "inactive") {
+    if (!isRecordingRef.current) {
       return null;
     }
+    isRecordingRef.current = false;
 
-    return new Promise<File | null>((resolve) => {
-      const recorder = mediaRecorderRef.current!;
+    if (timerRef.current) clearInterval(timerRef.current);
+    if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
 
-      recorder.onstop = async () => {
-        // Stop timer & animation frame
-        if (timerRef.current) clearInterval(timerRef.current);
-        if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+    processorNodeRef.current?.disconnect();
+    silentGainRef.current?.disconnect();
+    sourceNodeRef.current?.disconnect();
+    processorNodeRef.current = null;
+    silentGainRef.current = null;
+    sourceNodeRef.current = null;
 
-        // Stop all audio tracks to release microphone hardware
-        if (mediaStreamRef.current) {
-          mediaStreamRef.current.getTracks().forEach((track) => track.stop());
-          mediaStreamRef.current = null;
-        }
-
-        try {
-          const rawBlob = new Blob(chunksRef.current, { type: recorder.mimeType });
-          const arrayBuffer = await rawBlob.arrayBuffer();
-
-          // Decode raw audio using AudioContext to extract PCM audio buffer
-          const audioCtx = audioContextRef.current || new AudioContext();
-          const decoded = await audioCtx.decodeAudioData(arrayBuffer);
-
-          // Convert into pristine 16kHz mono 16-bit PCM WAV
-          const wavBlob = audioBufferToWav(decoded, 16000);
-          const fileName = `live_voice_${new Date().toISOString().replace(/[:.]/g, "-")}.wav`;
-          const file = new File([wavBlob], fileName, { type: "audio/wav" });
-          const url = URL.createObjectURL(wavBlob);
-
-          if (audioCtx.state !== "closed") {
-            await audioCtx.close();
-          }
-
-          setState((prev) => ({
-            ...prev,
-            isRecording: false,
-            audioFile: file,
-            audioUrl: url,
-            volume: 0,
-          }));
-
-          resolve(file);
-        } catch (err) {
-          console.error("Error processing recorded audio to WAV:", err);
-          // Fallback to raw recorded blob as File if decode fails
-          const rawBlob = new Blob(chunksRef.current, { type: recorder.mimeType });
-          const ext = recorder.mimeType.includes("ogg") ? "ogg" : "webm";
-          const fallbackFile = new File([rawBlob], `live_voice_${Date.now()}.${ext}`, {
-            type: recorder.mimeType,
-          });
-          const url = URL.createObjectURL(rawBlob);
-
-          setState((prev) => ({
-            ...prev,
-            isRecording: false,
-            audioFile: fallbackFile,
-            audioUrl: url,
-            volume: 0,
-          }));
-
-          resolve(fallbackFile);
-        }
-      };
-
-      recorder.stop();
-    });
-  }, []);
-
-  const resetRecording = useCallback(() => {
-    if (state.audioUrl) {
-      URL.revokeObjectURL(state.audioUrl);
-    }
     if (mediaStreamRef.current) {
       mediaStreamRef.current.getTracks().forEach((track) => track.stop());
       mediaStreamRef.current = null;
+    }
+
+    const audioCtx = audioContextRef.current;
+    const sourceSampleRate = audioCtx?.sampleRate ?? 48000;
+    const chunks = pcmChunksRef.current;
+    pcmChunksRef.current = [];
+
+    if (audioCtx && audioCtx.state !== "closed") {
+      await audioCtx.close().catch(() => {});
+    }
+    audioContextRef.current = null;
+
+    const totalSamples = chunks.reduce((acc, c) => acc + c.length, 0);
+    if (totalSamples === 0) {
+      setState((prev) => ({
+        ...prev,
+        isRecording: false,
+        volume: 0,
+        error: "No audio captured. Please speak for at least 1 second before stopping.",
+      }));
+      return null;
+    }
+
+    try {
+      // Anti-aliased resample into 16 kHz mono 16-bit PCM WAV
+      const wavBlob = await resampleToMonoWav(chunks, sourceSampleRate, 16000);
+      const fileName = `live_voice_${new Date().toISOString().replace(/[:.]/g, "-")}.wav`;
+      const file = new File([wavBlob], fileName, { type: "audio/wav" });
+      const url = URL.createObjectURL(wavBlob);
+
+      setState((prev) => ({
+        ...prev,
+        isRecording: false,
+        audioFile: file,
+        audioUrl: url,
+        volume: 0,
+      }));
+
+      return file;
+    } catch (err) {
+      console.error("Error encoding recorded audio to WAV:", err);
+      setState((prev) => ({
+        ...prev,
+        isRecording: false,
+        volume: 0,
+        error: "Failed to encode recorded audio.",
+      }));
+      return null;
+    }
+  }, []);
+
+  const resetRecording = useCallback(() => {
+    isRecordingRef.current = false;
+    pcmChunksRef.current = [];
+    if (state.audioUrl) {
+      URL.revokeObjectURL(state.audioUrl);
+    }
+    processorNodeRef.current?.disconnect();
+    silentGainRef.current?.disconnect();
+    sourceNodeRef.current?.disconnect();
+    processorNodeRef.current = null;
+    silentGainRef.current = null;
+    sourceNodeRef.current = null;
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+    if (audioContextRef.current && audioContextRef.current.state !== "closed") {
+      audioContextRef.current.close().catch(() => {});
+      audioContextRef.current = null;
     }
     if (timerRef.current) clearInterval(timerRef.current);
     if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
@@ -219,11 +234,14 @@ export function useAudioRecorder() {
     });
   }, [state.audioUrl]);
 
-  // Cleanup on unmount
   useEffect(() => {
     return () => {
+      isRecordingRef.current = false;
       if (timerRef.current) clearInterval(timerRef.current);
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+      processorNodeRef.current?.disconnect();
+      silentGainRef.current?.disconnect();
+      sourceNodeRef.current?.disconnect();
       if (mediaStreamRef.current) {
         mediaStreamRef.current.getTracks().forEach((track) => track.stop());
       }

@@ -43,7 +43,7 @@ export function LiveRecorder({ onAnalyze, disabled }: LiveRecorderProps) {
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
       ctx.lineWidth = 2.2;
-      ctx.strokeStyle = "rgb(34, 211, 238)"; // neon cyan matching VeriVox accent
+      ctx.strokeStyle = "rgb(34, 211, 238)";
       ctx.beginPath();
 
       const sliceWidth = (canvas.width * 1.0) / bufferLength;
@@ -94,7 +94,6 @@ export function LiveRecorder({ onAnalyze, disabled }: LiveRecorderProps) {
 
   return (
     <div className="rounded-lg border border-border bg-background/50 p-5 backdrop-blur-sm">
-      {/* Error state */}
       {error && (
         <div className="mb-4 flex items-start gap-2.5 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -105,7 +104,6 @@ export function LiveRecorder({ onAnalyze, disabled }: LiveRecorderProps) {
         </div>
       )}
 
-      {/* Recording State */}
       {isRecording ? (
         <div className="flex flex-col items-center py-2 text-center">
           <div className="flex items-center gap-2 rounded-full border border-destructive/40 bg-destructive/15 px-3 py-1 text-xs font-medium text-destructive">
@@ -116,12 +114,10 @@ export function LiveRecorder({ onAnalyze, disabled }: LiveRecorderProps) {
             Live Recording · {formatTime(duration)}
           </div>
 
-          {/* Web Audio Oscilloscope Canvas */}
           <div className="mt-4 w-full overflow-hidden rounded-md border border-cyan-500/30 bg-slate-950/80 shadow-inner">
             <canvas ref={canvasRef} width={560} height={100} className="h-24 w-full" />
           </div>
 
-          {/* Live Voice Volume Meter */}
           <div className="mt-3 flex w-full max-w-xs items-center gap-2">
             <Volume2 className="h-3.5 w-3.5 text-muted-foreground" />
             <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-2">
@@ -158,7 +154,6 @@ export function LiveRecorder({ onAnalyze, disabled }: LiveRecorderProps) {
           </div>
         </div>
       ) : audioFile && audioUrl ? (
-        /* Review Recorded Audio State */
         <div className="flex flex-col items-center py-2 text-center">
           <div className="flex items-center gap-1.5 rounded-full border border-success/30 bg-success/10 px-3 py-1 text-xs font-medium text-success">
             <Sparkles className="h-3 w-3" /> Voice sample captured ({formatTime(duration)})
@@ -192,7 +187,6 @@ export function LiveRecorder({ onAnalyze, disabled }: LiveRecorderProps) {
           </div>
         </div>
       ) : (
-        /* Idle / Ready to Record State */
         <div className="flex flex-col items-center py-6 text-center">
           <button
             type="button"
@@ -212,8 +206,12 @@ export function LiveRecorder({ onAnalyze, disabled }: LiveRecorderProps) {
 
           <div className="mt-4 flex items-center gap-2 font-mono text-[11px] text-muted-foreground">
             <span className="inline-block h-1.5 w-1.5 rounded-full bg-primary" />
-            16 kHz mono · In-browser PCM encoding · Private & secure
+            16 kHz mono · Raw PCM WAV (no browser DSP/Opus) · Private & secure
           </div>
+          <p className="mt-2 max-w-sm text-[11px] text-muted-foreground/80">
+            Note: Playing AI audio from a speaker into a mic loses high-frequency cues. For best
+            accuracy, upload the original audio file directly.
+          </p>
         </div>
       )}
     </div>

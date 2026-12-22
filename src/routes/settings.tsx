@@ -6,6 +6,7 @@ import { useAuth } from "@/hooks/useAuth";
 import {
   useAnalyses,
   useDeleteAllAnalyses,
+  useIsAdmin,
   useModelSettings,
   useSaveModelSettings,
 } from "@/lib/data";
@@ -73,7 +74,8 @@ function SettingsPage() {
   const [inferenceUrl, setInferenceUrl] = useState("http://127.0.0.1:8000/predict");
   const [trainingUrl, setTrainingUrl] = useState("http://127.0.0.1:8000/train");
   const [saved, setSaved] = useState(false);
-  const { email: user } = useAuth();
+  const { user, email: userEmail } = useAuth();
+  const { data: isAdmin = false } = useIsAdmin(user?.id);
   const { data: items = [] } = useAnalyses();
   const clearAll = useDeleteAllAnalyses();
   const { data: settings } = useModelSettings();
@@ -153,31 +155,34 @@ function SettingsPage() {
           </div>
 
           <div className="mt-5 border-t border-border pt-4">
-            <p className="label-xs">External model service</p>
-            <label className="label-xs mt-3 block" htmlFor="inference-url">
-              Inference endpoint URL
-            </label>
-            <input
-              id="inference-url"
-              value={inferenceUrl}
-              onChange={(e) => setInferenceUrl(e.target.value)}
-              placeholder="https://your-gpu-host/predict"
-              className="mt-2 h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none"
-            />
-            <label className="label-xs mt-3 block" htmlFor="training-url">
-              Training endpoint URL
-            </label>
-            <input
-              id="training-url"
-              value={trainingUrl}
-              onChange={(e) => setTrainingUrl(e.target.value)}
-              placeholder="https://your-gpu-host/train"
-              className="mt-2 h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none"
-            />
-            <p className="mt-2 text-[11px] text-muted-foreground">
-              Leave blank to use the built-in simulated ensemble. Requests are signed server-side
-              with your MODEL_API_KEY secret when present.
-            </p>
+            {isAdmin && (
+              <>
+                <p className="label-xs">External model service (Admin only)</p>
+                <label className="label-xs mt-3 block" htmlFor="inference-url">
+                  Inference endpoint URL
+                </label>
+                <input
+                  id="inference-url"
+                  value={inferenceUrl}
+                  onChange={(e) => setInferenceUrl(e.target.value)}
+                  placeholder="https://your-gpu-host/predict"
+                  className="mt-2 h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none"
+                />
+                <label className="label-xs mt-3 block" htmlFor="training-url">
+                  Training endpoint URL
+                </label>
+                <input
+                  id="training-url"
+                  value={trainingUrl}
+                  onChange={(e) => setTrainingUrl(e.target.value)}
+                  placeholder="https://your-gpu-host/train"
+                  className="mt-2 h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none"
+                />
+                <p className="mt-2 text-[11px] text-muted-foreground">
+                  Requests are signed server-side with your MODEL_API_KEY secret when present.
+                </p>
+              </>
+            )}
             <button
               onClick={persist}
               className="mt-4 h-10 w-full rounded-md bg-primary text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
@@ -196,7 +201,7 @@ function SettingsPage() {
             <div className="mt-3 divide-y divide-border border-t border-border">
               <Toggle
                 label="Email on deepfake verdict"
-                hint={`Sent to ${user ?? "the signed-in analyst"}`}
+                hint={`Sent to ${userEmail ?? "the signed-in analyst"}`}
                 value={alerts}
                 onChange={setAlerts}
               />

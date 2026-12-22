@@ -12,7 +12,7 @@ import httpx
 
 from .config import settings
 
-AUDIO_SUFFIXES = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac", ".webm"}
+AUDIO_SUFFIXES = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac", ".webm", ".mp4"}
 
 _dataset_cache: dict[str, tuple[float, list[Path]]] = {}
 CACHE_TTL_SEC = 10.0

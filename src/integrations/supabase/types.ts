@@ -103,24 +103,42 @@ export type Database = {
       };
       profiles: {
         Row: {
+          auth_provider: string | null;
           created_at: string;
           email: string | null;
           full_name: string | null;
           id: string;
+          is_admin: boolean;
+          last_sign_in_at: string | null;
+          organization: string | null;
+          phone: string | null;
+          role: string | null;
           updated_at: string;
         };
         Insert: {
+          auth_provider?: string | null;
           created_at?: string;
           email?: string | null;
           full_name?: string | null;
           id: string;
+          is_admin?: boolean;
+          last_sign_in_at?: string | null;
+          organization?: string | null;
+          phone?: string | null;
+          role?: string | null;
           updated_at?: string;
         };
         Update: {
+          auth_provider?: string | null;
           created_at?: string;
           email?: string | null;
           full_name?: string | null;
           id?: string;
+          is_admin?: boolean;
+          last_sign_in_at?: string | null;
+          organization?: string | null;
+          phone?: string | null;
+          role?: string | null;
           updated_at?: string;
         };
         Relationships: [];
